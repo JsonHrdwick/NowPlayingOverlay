@@ -55,5 +55,15 @@
     TrayScale = 1.0
 
     # How long the popup stays up before fading, in milliseconds. [4000]
+    # Ignored when TrayAlwaysVisible is $true.
     TrayHoldMs = 4000
+
+    # Keep the tray card on screen permanently instead of fading it. [$false]
+    #
+    # It appears as soon as the script starts, updates in place as tracks change,
+    # and never hides. It re-anchors itself every poll, so it keeps its position
+    # as tray icons come and go, and stays above the taskbar.
+    #
+    # Has no effect when Mode is 'Overlay', which never uses the tray card.
+    TrayAlwaysVisible = $true
 }

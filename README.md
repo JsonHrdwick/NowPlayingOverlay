@@ -68,7 +68,10 @@ Edit `NowPlaying.config.psd1`, then restart. Every setting is documented inline.
 | `OverlayHoldMs` | `3000` | Time on screen before fading |
 | `TrayGap` | `8` | Gap between popup and the first tray icon |
 | `TrayScale` | `1.0` | Size multiplier |
-| `TrayHoldMs` | `4000` | Time on screen before fading |
+| `TrayHoldMs` | `4000` | Time on screen before fading; ignored when pinned |
+| `TrayAlwaysVisible` | `$false` | Keep the tray card up permanently instead of fading |
+
+Set `TrayAlwaysVisible = $true` for a persistent readout: the card appears at startup, updates in place as tracks change, and never hides. It re-anchors every poll, so it holds position as tray icons come and go and stays above the taskbar.
 
 Offsets are insets from whichever edges the anchor implies, so the card stays put across resolution and monitor changes. Centered axes ignore their offset.
 

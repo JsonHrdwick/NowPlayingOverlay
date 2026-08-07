@@ -30,9 +30,10 @@ param(
     [double]$OverlayScale  = 1.5,
     [int]$OverlayHoldMs    = 3000,
 
-    [int]$TrayGap       = 8,
-    [double]$TrayScale  = 1.0,
-    [int]$TrayHoldMs    = 4000,
+    [int]$TrayGap             = 8,
+    [double]$TrayScale        = 1.0,
+    [int]$TrayHoldMs          = 4000,
+    [bool]$TrayAlwaysVisible  = $false,
 
     [string]$ConfigPath
 )
@@ -97,6 +98,10 @@ if ($Mode -notin @('Tray', 'Overlay', 'Both')) {
     Write-Note "config: Mode '$Mode' is not valid - using Tray"
     $Mode = 'Tray'
 }
+
+# Pinned: the tray card stays on screen permanently instead of fading. Meaningless
+# in Overlay mode, where the tray card is never used at all.
+$trayPinned = ($TrayAlwaysVisible -and $Mode -ne 'Overlay')
 
 $readerDll = Join-Path $here 'NowPlayingReader.dll'
 if (-not (Test-Path $readerDll)) { throw "NowPlayingReader.dll missing - run build.ps1 in $here first." }
@@ -345,8 +350,11 @@ function Show-TrayPopup {
     Set-TrayPosition
     Set-AlwaysOnTop $trayWindow
     $trayWindow.BeginAnimation([System.Windows.Window]::OpacityProperty, (New-Fade $trayWindow.Opacity 1.0 180))
-    $trayHideTimer.Stop()
-    $trayHideTimer.Start()
+    # When pinned there is no hide timer at all - the card simply stays up.
+    if (-not $trayPinned) {
+        $trayHideTimer.Stop()
+        $trayHideTimer.Start()
+    }
 }
 
 function Convert-ToBitmap {
@@ -395,16 +403,26 @@ $pollTimer.Add_Tick({
             return
         }
 
+        # A pinned card is never re-shown, so it would otherwise drift out of place as
+        # the notification area resizes, and would stay buried the first time anything
+        # raises the taskbar. Re-anchor and re-assert on every tick instead.
+        if ($trayPinned -and $script:Primed) {
+            Set-TrayPosition
+            Set-AlwaysOnTop $trayWindow
+        }
+
         $key = '{0}|{1}|{2}' -f $now.Title, $now.Artist, $now.Status
         $changed = ($key -ne $script:LastKey)
         if (-not $changed -and -not $keyPressed) { return }
         $script:LastKey = $key
 
         # First sample just establishes state - don't flash anything on login.
+        # A pinned card is the exception: it's meant to be up from the start, so it
+        # falls through and renders the current track immediately.
         if (-not $script:Primed) {
             $script:Primed = $true
             $script:LastArtKey = '{0}|{1}' -f $now.Title, $now.Artist
-            return
+            if (-not $trayPinned) { return }
         }
 
         $artKey = '{0}|{1}' -f $now.Title, $now.Artist
