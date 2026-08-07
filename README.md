@@ -83,7 +83,9 @@ Running `NowPlaying.vbs` again also restarts it, so double-clicking it after edi
 
 ## Configuration
 
-Edit `NowPlaying.config.psd1`, then restart. Every setting is documented inline.
+Edit `NowPlaying.config.psd1`, then hit **Reload config** on the tray icon. Every setting is documented inline.
+
+That file is gitignored — the repo tracks `NowPlaying.config.example.psd1` instead, and the script copies it into place on first run. So your settings stay yours and never show up as repository changes.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -119,7 +121,7 @@ The tray popup deliberately has no anchor setting: it locates the notification a
 | `NowPlayingReader.cs` | SMTC reader — title, artist, status, album art |
 | `build.ps1` | Compiles the reader into `NowPlayingReader.dll` |
 | `NowPlaying.vbs` | Hidden launcher; also the restart path |
-| `NowPlaying.config.psd1` | Settings |
+| `NowPlaying.config.example.psd1` | Settings template; copied to `NowPlaying.config.psd1` on first run |
 
 ## Notes from building it
 

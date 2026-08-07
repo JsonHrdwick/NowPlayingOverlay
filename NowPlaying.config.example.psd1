@@ -1,8 +1,14 @@
 @{
     # ---------------------------------------------------------------------
-    # NowPlaying overlay configuration
+    # NowPlaying overlay configuration - TEMPLATE
     #
-    # Edit values here, then restart the overlay (or just log out and back in).
+    # Copy this to NowPlaying.config.psd1 and edit that copy; the real config
+    # is gitignored so your settings never show up as repository changes.
+    # The script also copies it for you on first run if it's missing.
+    #
+    # Edit values, then use "Reload config" on the tray icon - most settings
+    # apply live, without a restart.
+    #
     # Anything omitted falls back to the built-in default shown in brackets.
     # ---------------------------------------------------------------------
 
@@ -10,7 +16,7 @@
     #   Tray    - only the compact popup beside the taskbar notification area
     #   Overlay - only the large card, positioned by OverlayAnchor below
     #   Both    - Overlay for every trigger, Tray additionally on track change
-    Mode = 'Overlay'
+    Mode = 'Tray'
 
     # How often to sample Windows' media session, in milliseconds. [350]
     # Lower feels snappier; higher is marginally cheaper. Below ~150 is pointless.
@@ -27,7 +33,7 @@
     # The offsets below are insets measured from whichever edges the anchor
     # implies, so the card stays put across resolution and monitor changes.
     # Centered axes ignore their offset.
-    OverlayAnchor = 'BottomRight'
+    OverlayAnchor = 'TopLeft'
 
     # Inset from the anchored left/right edge, in pixels. [24]
     OverlayOffsetX = 24

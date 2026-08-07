@@ -6,3 +6,7 @@ nowplaying-error.log
 
 # PID of the running instance, used by NowPlaying.vbs to restart it
 nowplaying.pid
+
+# Personal settings. Tracked as NowPlaying.config.example.psd1 instead, which the
+# script copies here on first run - so local tweaks never show up as repo changes.
+NowPlaying.config.psd1

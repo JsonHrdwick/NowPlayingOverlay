@@ -73,6 +73,19 @@ function Write-Note {
 
 if (-not $ConfigPath) { $ConfigPath = Join-Path $here 'NowPlaying.config.psd1' }
 
+# The real config is gitignored so personal settings never surface as repository
+# changes. Seed it from the template on first run, so a fresh clone is editable
+# without anyone having to know to copy a file.
+$configTemplate = Join-Path $here 'NowPlaying.config.example.psd1'
+if (-not (Test-Path $ConfigPath) -and (Test-Path $configTemplate)) {
+    try {
+        Copy-Item $configTemplate $ConfigPath
+        Write-Note "config: created $ConfigPath from the template"
+    } catch {
+        Write-Note "config: could not create $ConfigPath - using defaults. $($_.Exception.Message)"
+    }
+}
+
 # Captured once: a value given on the command line must keep winning over the file
 # across every later reload, so this can't be re-read from $PSBoundParameters after
 # the parameters have been reassigned.
@@ -372,6 +385,13 @@ function Show-TrayPopup {
     }
 }
 
+function Limit-Text {
+    param([string]$Text, [int]$Max)
+    if (-not $Text) { return '' }
+    if ($Text.Length -le $Max) { return $Text }
+    return $Text.Substring(0, $Max - 3) + '...'
+}
+
 function Convert-ToBitmap {
     param([byte[]]$Bytes)
     if (-not $Bytes -or $Bytes.Length -eq 0) { return $null }
@@ -451,10 +471,14 @@ $pollTimer.Add_Tick({
         $trayTitle.Text  = $now.Title
         $trayArtist.Text = $now.Artist
 
+        # Menu width is driven by the longest item, so both lines are capped.
+        $menuTitle.Text     = Limit-Text $now.Title 40
+        $menuArtist.Text    = Limit-Text $now.Artist 40
+        $menuArtist.Visible = [bool]$now.Artist
+
         $label = if ($now.Artist) { "$($now.Title) - $($now.Artist)" } else { $now.Title }
-        $menuTrack.Text = $label
         # NotifyIcon.Text throws above 63 characters, so the tooltip gets trimmed.
-        $notify.Text = if ($label.Length -gt 63) { $label.Substring(0, 60) + '...' } else { $label }
+        $notify.Text = Limit-Text $label 63
 
         $geometry = $Glyphs[$now.Status]
         if ($geometry) {
@@ -548,9 +572,14 @@ $notify.Icon = New-AppIcon
 $notify.Text = 'Now Playing'
 $notify.Visible = $true
 
-$menu           = New-Object System.Windows.Forms.ContextMenuStrip
-$menuTrack      = $menu.Items.Add('Nothing playing')
-$menuTrack.Enabled = $false
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+# Title and artist on their own lines - one combined line makes the menu as wide
+# as the longest track name, which gets unreasonable quickly.
+$menuTitle          = $menu.Items.Add('Nothing playing')
+$menuTitle.Enabled  = $false
+$menuArtist         = $menu.Items.Add('')
+$menuArtist.Enabled = $false
+$menuArtist.Visible = $false
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $menuShow       = $menu.Items.Add('Show now')
 $menuReload     = $menu.Items.Add('Reload config')
@@ -559,8 +588,17 @@ $menuRestart    = $menu.Items.Add('Restart')
 $menuExit       = $menu.Items.Add('Exit')
 $notify.ContextMenuStrip = $menu
 
-$menuShow.Add_Click({
+function Show-Current {
     if ($script:Mode -eq 'Overlay') { Show-Overlay } else { Show-TrayPopup }
+}
+
+$menuShow.Add_Click({ Show-Current })
+
+# Left-click is the expected shortcut for a tray app's primary action; right-click
+# still opens the menu via ContextMenuStrip, so the two don't collide.
+$notify.Add_MouseClick({
+    param($sender, $eventArgs)
+    if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-Current }
 })
 
 $menuReload.Add_Click({
