@@ -1,0 +1,115 @@
+# NowPlaying Overlay
+
+A now-playing popup for Windows 11, bringing back the media overlay that Windows 10 used to show when you pressed a media key.
+
+Windows 10 rendered a small card in the top-left corner — album art, track, transport controls — whenever you hit play/pause or skipped a track. Windows 11 removed it. Apps that opted into it (Spotify's *"Show desktop overlay when using media keys"*, internally `showSystemMediaControls`) were only asking the OS to draw that card, so when the OS stopped drawing it, the setting quietly became a no-op.
+
+This puts it back, reading the same source Windows itself used.
+
+## Screenshots
+
+**Overlay** — the large card, anchored anywhere on screen:
+
+![Overlay card](docs/overlay.png)
+
+**Tray popup** — compact, right-aligned against the notification area, sized to sit inside the taskbar:
+
+![Tray popup](docs/tray.png)
+
+## How it works
+
+Everything comes from **SMTC** (System Media Transport Controls), the Windows API that backs the lock screen and hardware media keys. Any app that publishes there works — Spotify, browsers, VLC, foobar2000 — with no per-app integration.
+
+Because it reads the OS rather than the app, it's unaffected by the media app's version, UI changes, or any client-side modifications.
+
+Triggers are media keypresses (play/pause, next, previous), playback state changes, and track changes.
+
+## Requirements
+
+- Windows 10 or 11
+- .NET Framework 4.x (ships with Windows)
+- Windows 10/11 SDK — only to build `NowPlayingReader.dll`; not needed to run
+
+## Install
+
+```powershell
+git clone https://github.com/JsonHrdwick/NowPlayingOverlay.git
+cd NowPlayingOverlay
+.\build.ps1          # compiles NowPlayingReader.dll
+.\NowPlaying.vbs     # starts it, hidden
+```
+
+To run at login, drop a shortcut to `NowPlaying.vbs` in your startup folder:
+
+```powershell
+$startup = [Environment]::GetFolderPath('Startup')
+$shell = New-Object -ComObject WScript.Shell
+$sc = $shell.CreateShortcut("$startup\NowPlayingOverlay.lnk")
+$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$sc.Arguments = '"' + $PWD + '\NowPlaying.vbs"'
+$sc.WorkingDirectory = $PWD
+$sc.Save()
+```
+
+Launch via the `.vbs` rather than the `.ps1` directly — it starts PowerShell with a hidden window, so nothing flashes on screen at login.
+
+## Configuration
+
+Edit `NowPlaying.config.psd1`, then restart. Every setting is documented inline.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `Mode` | `Tray` | `Tray`, `Overlay`, or `Both` |
+| `PollMs` | `350` | How often to sample SMTC |
+| `OverlayAnchor` | `TopLeft` | `TopLeft`/`TopCenter`/`TopRight`/`BottomLeft`/`BottomCenter`/`BottomRight`/`Center` |
+| `OverlayOffsetX` | `24` | Inset from the anchored left/right edge |
+| `OverlayOffsetY` | `24` | Inset from the anchored top/bottom edge |
+| `OverlayScale` | `1.5` | Size multiplier; `1.0` is the base layout |
+| `OverlayHoldMs` | `3000` | Time on screen before fading |
+| `TrayGap` | `8` | Gap between popup and the first tray icon |
+| `TrayScale` | `1.0` | Size multiplier |
+| `TrayHoldMs` | `4000` | Time on screen before fading |
+
+Offsets are insets from whichever edges the anchor implies, so the card stays put across resolution and monitor changes. Centered axes ignore their offset.
+
+Settings can also be passed on the command line to try a value without editing the file — these win over the config file:
+
+```powershell
+powershell -File NowPlaying.ps1 -Mode Overlay -OverlayAnchor Center
+```
+
+The tray popup deliberately has no anchor setting: it locates the notification area every time it appears and right-aligns against it, so it tracks correctly as tray icons come and go.
+
+## Layout
+
+| File | Purpose |
+|---|---|
+| `NowPlaying.ps1` | Poll loop, both windows, positioning, fades |
+| `NowPlayingReader.cs` | SMTC reader — title, artist, status, album art |
+| `build.ps1` | Compiles the reader into `NowPlayingReader.dll` |
+| `NowPlaying.vbs` | Hidden launcher |
+| `NowPlaying.config.psd1` | Settings |
+
+## Notes from building it
+
+A few things that weren't obvious, recorded in case they save someone else the time.
+
+**The reader is C# because PowerShell can't do it.** PowerShell 5.1 cannot project the WinRT stream interfaces — `IRandomAccessStreamWithContentType` comes back as a bare `System.__ComObject`, so the album-art stream is unreadable from script. Casting to the interface fails, and forcing the projection with `[Type, Assembly, ContentType=WindowsRuntime]` doesn't help. Compiled against `Windows.winmd` it's routine.
+
+**`Add-Type` can't reference a `.winmd`** — it tries to load it as a normal assembly and fails with `HRESULT 0x80131047`. `build.ps1` drives `csc.exe` directly instead, and also needs the .NET Framework facade assemblies, since `Windows.winmd` references `System.Runtime`.
+
+**Async deadlock on the UI thread.** The reader is called from the WPF dispatcher thread, which has a `SynchronizationContext`. Awaiting directly schedules the continuations back onto that thread while `Wait()` is blocking it — a deadlock that surfaces only as a silent timeout returning `null`. Fixed with `Task.Run` plus `ConfigureAwait(false)`.
+
+**`Topmost = $true` on an already-topmost window is a no-op.** The property doesn't change, so no `SetWindowPos` is issued and the window keeps its slot in the topmost band. The taskbar is itself topmost, so anything that raises it — clicking it, re-pinning icons — leaves the tray popup stranded behind it, invisible. Re-asserting `HWND_TOPMOST` via `SetWindowPos` on every show is what actually lifts it.
+
+**Transport glyphs are vector `Path` geometry**, not an icon font, so there's no dependency on Segoe MDL2 being installed and they scale cleanly with the `LayoutTransform`.
+
+**Scaling uses `LayoutTransform`, not `RenderTransform`**, so `SizeToContent` measures the scaled size and the window fits it exactly instead of clipping.
+
+## Uninstall
+
+Delete the startup shortcut and the folder. It writes nothing else — no registry keys, no AppData.
+
+## License
+
+MIT

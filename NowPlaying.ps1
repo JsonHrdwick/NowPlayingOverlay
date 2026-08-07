@@ -1,0 +1,465 @@
+﻿# NowPlaying.ps1
+#
+# Now-playing surfaces for Windows 11, replacing the top-left media OSD that
+# Windows 10 drew and Windows 11 removed.
+#
+# Reads Windows' System Media Transport Controls (SMTC) - the same source the old
+# OSD used - so it works with any media app that publishes there, not just Spotify,
+# and is independent of the app's version or any client-side mods.
+#
+# Two surfaces, one poll loop:
+#   * Overlay    - top-left card. Shows on media keys and playback changes.
+#   * Tray popup - compact card beside the notification area. Shows on track change.
+#
+# Requires NowPlayingReader.dll - run build.ps1 once to produce it.
+
+# Defaults live here; NowPlaying.config.psd1 overrides them; anything passed
+# explicitly on the command line overrides both (handy for trying a value out
+# without editing the file).
+[CmdletBinding()]
+param(
+    [ValidateSet('Tray', 'Overlay', 'Both')]
+    [string]$Mode = 'Tray',
+    [int]$PollMs = 350,
+
+    [ValidateSet('TopLeft', 'TopCenter', 'TopRight',
+                 'BottomLeft', 'BottomCenter', 'BottomRight', 'Center')]
+    [string]$OverlayAnchor = 'TopLeft',
+    [int]$OverlayOffsetX   = 24,
+    [int]$OverlayOffsetY   = 24,
+    [double]$OverlayScale  = 1.5,
+    [int]$OverlayHoldMs    = 3000,
+
+    [int]$TrayGap       = 8,
+    [double]$TrayScale  = 1.0,
+    [int]$TrayHoldMs    = 4000,
+
+    [string]$ConfigPath
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Single instance: a startup shortcut plus a manual launch shouldn't stack overlays.
+# Created unowned, then acquired - the second instance fails the acquire and exits.
+$mutex = New-Object System.Threading.Mutex($false, 'Local\NowPlayingOverlay')
+if (-not $mutex.WaitOne(0)) { return }
+
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# --- Configuration --------------------------------------------------------
+
+function Write-Note {
+    param([string]$Message)
+    if ($env:NOWPLAYING_DEBUG) {
+        "$(Get-Date -Format o)  $Message" | Add-Content (Join-Path $here 'nowplaying-error.log')
+    }
+}
+
+if (-not $ConfigPath) { $ConfigPath = Join-Path $here 'NowPlaying.config.psd1' }
+
+if (Test-Path $ConfigPath) {
+    try {
+        # Import-PowerShellDataFile parses the file as data only - nothing in it
+        # is executed, so a stray edit can't turn the config into a script.
+        $config = Import-PowerShellDataFile -Path $ConfigPath
+
+        # Every parameter this script accepts, so unknown keys can be reported
+        # rather than silently ignored.
+        $known = (Get-Command $PSCommandPath).Parameters.Keys
+
+        foreach ($name in $config.Keys) {
+            if ($name -notin $known) {
+                Write-Note "config: ignoring unknown setting '$name'"
+                continue
+            }
+            # A value passed on the command line wins over the file.
+            if ($PSBoundParameters.ContainsKey($name)) { continue }
+            Set-Variable -Name $name -Value $config[$name] -Scope Script
+        }
+    } catch {
+        Write-Note "config: failed to read $ConfigPath - using defaults. $($_.Exception.Message)"
+    }
+}
+
+# Set-Variable bypasses the [ValidateSet] attributes above, so the two enum-ish
+# settings are re-checked here and fall back rather than failing at use time.
+$validAnchors = @('TopLeft', 'TopCenter', 'TopRight',
+                  'BottomLeft', 'BottomCenter', 'BottomRight', 'Center')
+if ($OverlayAnchor -notin $validAnchors) {
+    Write-Note "config: OverlayAnchor '$OverlayAnchor' is not valid - using TopLeft"
+    $OverlayAnchor = 'TopLeft'
+}
+if ($Mode -notin @('Tray', 'Overlay', 'Both')) {
+    Write-Note "config: Mode '$Mode' is not valid - using Tray"
+    $Mode = 'Tray'
+}
+
+$readerDll = Join-Path $here 'NowPlayingReader.dll'
+if (-not (Test-Path $readerDll)) { throw "NowPlayingReader.dll missing - run build.ps1 in $here first." }
+Add-Type -Path $readerDll
+
+# GetAsyncKeyState lets us notice a media keypress even when it doesn't change
+# anything observable - e.g. pressing Next twice quickly. The 0x0001 bit means
+# "pressed since the last call", so polling it also clears it.
+#
+# FindWindow/GetWindowRect locate the notification area so the tray popup can be
+# anchored to its actual left edge, which moves as tray icons come and go.
+Add-Type -Namespace Native -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+[DllImport("user32.dll", SetLastError=true)] public static extern IntPtr FindWindow(string cls, string name);
+[DllImport("user32.dll", SetLastError=true)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr child, string cls, string name);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+
+# --- Windows --------------------------------------------------------------
+
+$overlayXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight" Opacity="0" Visibility="Hidden"
+        WindowStartupLocation="Manual" Focusable="False" IsHitTestVisible="False">
+  <Border Background="#F01C1C1C" CornerRadius="9" Padding="9" BorderThickness="1" BorderBrush="#26FFFFFF">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="20" ShadowDepth="0" Opacity="0.55" Color="#000000"/>
+    </Border.Effect>
+    <StackPanel Orientation="Horizontal">
+      <Border Width="64" Height="64" CornerRadius="6">
+        <Border.Background>
+          <ImageBrush x:Name="ArtBrush" Stretch="UniformToFill"/>
+        </Border.Background>
+      </Border>
+      <StackPanel Margin="10,0,0,0" VerticalAlignment="Center" MaxWidth="300">
+        <TextBlock x:Name="TrackTitle" Foreground="#FFFFFFFF" FontSize="15" FontWeight="SemiBold"
+                   TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="TrackArtist" Foreground="#CCFFFFFF" FontSize="12.5" Margin="0,2,0,0"
+                   TextTrimming="CharacterEllipsis"/>
+        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+          <!-- Vector glyph rather than an icon font: no dependency on Segoe MDL2
+               being present, and it scales cleanly with the LayoutTransform. -->
+          <Path x:Name="StatusIcon" Fill="#8AFFFFFF" Width="8" Height="9"
+                Stretch="Uniform" VerticalAlignment="Center"/>
+          <TextBlock x:Name="TrackStatus" Foreground="#8AFFFFFF" FontSize="11"
+                     Margin="5,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+
+# Sized to sit inside a standard 48px taskbar rather than tower over it.
+$trayXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight" Opacity="0"
+        WindowStartupLocation="Manual" Focusable="False" IsHitTestVisible="False">
+  <Border Background="#F01C1C1C" CornerRadius="7" Padding="6" BorderThickness="1" BorderBrush="#26FFFFFF">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
+    </Border.Effect>
+    <StackPanel Orientation="Horizontal">
+      <Border Width="32" Height="32" CornerRadius="4">
+        <Border.Background>
+          <ImageBrush x:Name="TrayArt" Stretch="UniformToFill"/>
+        </Border.Background>
+      </Border>
+      <StackPanel Margin="8,0,2,0" VerticalAlignment="Center" MaxWidth="240">
+        <TextBlock x:Name="TrayTitle" Foreground="#FFFFFFFF" FontSize="11.5" FontWeight="SemiBold"
+                   TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="TrayArtist" Foreground="#B3FFFFFF" FontSize="10" Margin="0,1,0,0"
+                   TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <!-- In Tray mode this card also reports play/pause, so it needs the glyph. -->
+      <Path x:Name="TrayStatusIcon" Fill="#8AFFFFFF" Width="11" Height="12"
+            Stretch="Uniform" VerticalAlignment="Center" Margin="16,0,10,0"/>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+
+$window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$overlayXaml)))
+$artBrush   = $window.FindName('ArtBrush')
+$titleText  = $window.FindName('TrackTitle')
+$artistText = $window.FindName('TrackArtist')
+$statusText = $window.FindName('TrackStatus')
+$statusIcon = $window.FindName('StatusIcon')
+
+$trayWindow     = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$trayXaml)))
+$trayArt        = $trayWindow.FindName('TrayArt')
+$trayTitle      = $trayWindow.FindName('TrayTitle')
+$trayArtist     = $trayWindow.FindName('TrayArtist')
+$trayStatusIcon = $trayWindow.FindName('TrayStatusIcon')
+
+# Transport glyphs, drawn in a 9x10 box and stretched to fit the Path.
+$Glyphs = @{
+    Playing = 'M 0,0 L 9,5 L 0,10 Z'                                     # triangle
+    Paused  = 'M 0,0 L 3,0 L 3,10 L 0,10 Z M 6,0 L 9,0 L 9,10 L 6,10 Z'  # two bars
+    Stopped = 'M 0,0 L 9,0 L 9,10 L 0,10 Z'                              # square
+}
+
+# Scale each card as one unit. LayoutTransform (rather than RenderTransform) so
+# SizeToContent measures the scaled size and the window fits it exactly.
+# Everything is vector or re-rendered text, so it stays sharp at any multiplier.
+if ($OverlayScale -ne 1.0) {
+    $window.Content.LayoutTransform = New-Object System.Windows.Media.ScaleTransform($OverlayScale, $OverlayScale)
+}
+if ($TrayScale -ne 1.0) {
+    $trayWindow.Content.LayoutTransform = New-Object System.Windows.Media.ScaleTransform($TrayScale, $TrayScale)
+}
+
+# Shown immediately at zero opacity, off-screen. A window that has never been shown
+# has no PresentationSource, and without one there's no device transform to convert
+# the tray's physical pixels into WPF's DIPs.
+$trayWindow.Left = -10000
+$trayWindow.Top  = -10000
+$trayWindow.Show()
+
+# --- Positioning ----------------------------------------------------------
+
+function Set-OverlayPosition {
+    # Recomputed on every show rather than once at startup: the card is
+    # SizeToContent, so its width changes with the track name, and any anchor
+    # other than TopLeft depends on that width.
+    $window.UpdateLayout()
+    $area = [System.Windows.SystemParameters]::WorkArea
+    $width  = $window.ActualWidth
+    $height = $window.ActualHeight
+
+    switch -Regex ($OverlayAnchor) {
+        'Left$'  { $left = $area.Left  + $OverlayOffsetX; break }
+        'Right$' { $left = $area.Right - $width - $OverlayOffsetX; break }
+        default  { $left = $area.Left  + (($area.Width - $width) / 2) }   # *Center
+    }
+    switch -Regex ($OverlayAnchor) {
+        '^Top'    { $top = $area.Top    + $OverlayOffsetY; break }
+        '^Bottom' { $top = $area.Bottom - $height - $OverlayOffsetY; break }
+        default   { $top = $area.Top    + (($area.Height - $height) / 2) }  # Center
+    }
+
+    $window.Left = $left
+    $window.Top  = $top
+}
+
+function Get-TrayRect {
+    $taskbar = [Native.Win]::FindWindow('Shell_TrayWnd', $null)
+    if ($taskbar -eq [IntPtr]::Zero) { return $null }
+    $notify = [Native.Win]::FindWindowEx($taskbar, [IntPtr]::Zero, 'TrayNotifyWnd', $null)
+    if ($notify -eq [IntPtr]::Zero) { return $null }
+    $rect = New-Object Native.Win+RECT
+    if (-not [Native.Win]::GetWindowRect($notify, [ref]$rect)) { return $null }
+    return $rect
+}
+
+function Convert-ToDip {
+    param($Window, [double]$X, [double]$Y)
+    $source = [System.Windows.PresentationSource]::FromVisual($Window)
+    if ($source -and $source.CompositionTarget) {
+        return $source.CompositionTarget.TransformFromDevice.Transform(
+            (New-Object System.Windows.Point($X, $Y)))
+    }
+    return (New-Object System.Windows.Point($X, $Y))
+}
+
+function Set-TrayPosition {
+    $trayWindow.UpdateLayout()
+    $rect = Get-TrayRect
+    if ($rect) {
+        $topLeft     = Convert-ToDip $trayWindow $rect.Left $rect.Top
+        $bottomRight = Convert-ToDip $trayWindow $rect.Right $rect.Bottom
+        $trayHeight  = $bottomRight.Y - $topLeft.Y
+        # Right-aligned against the tray's left edge, centred on the taskbar strip.
+        $trayWindow.Left = $topLeft.X - $trayWindow.ActualWidth - $TrayGap
+        $trayWindow.Top  = $topLeft.Y + (($trayHeight - $trayWindow.ActualHeight) / 2)
+    } else {
+        # Taskbar hidden or auto-hiding: fall back to the work area's bottom-right.
+        $area = [System.Windows.SystemParameters]::WorkArea
+        $trayWindow.Left = $area.Right  - $trayWindow.ActualWidth  - 12
+        $trayWindow.Top  = $area.Bottom - $trayWindow.ActualHeight - 12
+    }
+}
+
+# --- Show / hide ----------------------------------------------------------
+
+function New-Fade {
+    param([double]$From, [double]$To, [int]$Ms)
+    New-Object System.Windows.Media.Animation.DoubleAnimation(
+        $From, $To, [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($Ms)))
+}
+
+# Assigning $window.Topmost = $true when it is ALREADY $true is a no-op in WPF - the
+# property doesn't change, so no SetWindowPos is issued and the window keeps whatever
+# position it has within the topmost band. The taskbar is itself topmost, so anything
+# that raises it (clicking it, re-pinning icons) leaves the tray popup stranded behind
+# it, invisible. Re-asserting HWND_TOPMOST directly is what actually lifts it.
+$HWND_TOPMOST   = [IntPtr](-1)
+$SWP_NOSIZE     = 0x0001
+$SWP_NOMOVE     = 0x0002
+$SWP_NOACTIVATE = 0x0010
+
+function Set-AlwaysOnTop {
+    param($Window)
+    $handle = (New-Object System.Windows.Interop.WindowInteropHelper($Window)).Handle
+    if ($handle -ne [IntPtr]::Zero) {
+        [void][Native.Win]::SetWindowPos($handle, $HWND_TOPMOST, 0, 0, 0, 0,
+            ($SWP_NOSIZE -bor $SWP_NOMOVE -bor $SWP_NOACTIVATE))
+    }
+}
+
+# Hide timers are restarted on every show, so rapid changes keep the card up.
+$hideTimer = New-Object System.Windows.Threading.DispatcherTimer
+$hideTimer.Interval = [TimeSpan]::FromMilliseconds($OverlayHoldMs)
+$hideTimer.Add_Tick({
+    $hideTimer.Stop()
+    $fade = New-Fade $window.Opacity 0.0 260
+    $fade.Add_Completed({ $window.Visibility = 'Hidden' })
+    $window.BeginAnimation([System.Windows.Window]::OpacityProperty, $fade)
+}) | Out-Null
+
+$trayHideTimer = New-Object System.Windows.Threading.DispatcherTimer
+$trayHideTimer.Interval = [TimeSpan]::FromMilliseconds($TrayHoldMs)
+$trayHideTimer.Add_Tick({
+    $trayHideTimer.Stop()
+    $trayWindow.BeginAnimation([System.Windows.Window]::OpacityProperty, (New-Fade $trayWindow.Opacity 0.0 300))
+}) | Out-Null
+
+function Show-Overlay {
+    $window.Visibility = 'Visible'
+    Set-OverlayPosition
+    Set-AlwaysOnTop $window
+    $window.BeginAnimation([System.Windows.Window]::OpacityProperty, (New-Fade $window.Opacity 1.0 140))
+    $hideTimer.Stop()
+    $hideTimer.Start()
+}
+
+function Show-TrayPopup {
+    Set-TrayPosition
+    Set-AlwaysOnTop $trayWindow
+    $trayWindow.BeginAnimation([System.Windows.Window]::OpacityProperty, (New-Fade $trayWindow.Opacity 1.0 180))
+    $trayHideTimer.Stop()
+    $trayHideTimer.Start()
+}
+
+function Convert-ToBitmap {
+    param([byte[]]$Bytes)
+    if (-not $Bytes -or $Bytes.Length -eq 0) { return $null }
+    try {
+        $bitmap = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bitmap.BeginInit()
+        $bitmap.StreamSource       = New-Object System.IO.MemoryStream (,$Bytes)
+        $bitmap.CacheOption        = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        # Art sits in a 64pt box, so decode at 2x the on-screen size for sharpness.
+        $bitmap.DecodePixelWidth   = [int](128 * $OverlayScale)
+        $bitmap.EndInit()
+        $bitmap.Freeze()
+        return $bitmap
+    } catch {
+        return $null
+    }
+}
+
+# --- Poll loop ------------------------------------------------------------
+
+$script:LastKey      = $null   # title|artist|status, for change detection
+$script:LastArtKey   = $null   # title|artist, identifies the track itself
+$script:LoadedArtKey = $null   # which track's art is actually in the brushes
+$script:Primed       = $false  # suppress popups for the first sample at launch
+
+$MediaKeys = @(0xB3, 0xB0, 0xB1)   # play/pause, next, previous
+
+$pollTimer = New-Object System.Windows.Threading.DispatcherTimer
+$pollTimer.Interval = [TimeSpan]::FromMilliseconds($PollMs)
+$pollTimer.Add_Tick({
+    # Drain the media keys every tick so the "pressed since last call" bit stays fresh.
+    $keyPressed = $false
+    foreach ($vk in $MediaKeys) {
+        if (([Native.Win]::GetAsyncKeyState($vk) -band 0x0001) -ne 0) { $keyPressed = $true }
+    }
+
+    try {
+        $now = [NowPlaying]::Read()          # metadata only - no art on this path
+        if (-not $now) {
+            if ($env:NOWPLAYING_DEBUG) {
+                "$(Get-Date -Format o)  Read() returned null (no session, or timed out)" |
+                    Add-Content (Join-Path $here 'nowplaying-error.log')
+            }
+            return
+        }
+
+        $key = '{0}|{1}|{2}' -f $now.Title, $now.Artist, $now.Status
+        $changed = ($key -ne $script:LastKey)
+        if (-not $changed -and -not $keyPressed) { return }
+        $script:LastKey = $key
+
+        # First sample just establishes state - don't flash anything on login.
+        if (-not $script:Primed) {
+            $script:Primed = $true
+            $script:LastArtKey = '{0}|{1}' -f $now.Title, $now.Artist
+            return
+        }
+
+        $artKey = '{0}|{1}' -f $now.Title, $now.Artist
+        $trackChanged = ($artKey -ne $script:LastArtKey)
+
+        $titleText.Text  = $now.Title
+        $artistText.Text = $now.Artist
+        # SMTC already reports "Playing"/"Paused"/"Stopped" capitalised.
+        $statusText.Text = $now.Status
+
+        $trayTitle.Text  = $now.Title
+        $trayArtist.Text = $now.Artist
+
+        $geometry = $Glyphs[$now.Status]
+        if ($geometry) {
+            $parsed = [System.Windows.Media.Geometry]::Parse($geometry)
+            $statusIcon.Data = $parsed
+            $trayStatusIcon.Data = $parsed
+            $statusIcon.Visibility = 'Visible'
+            $trayStatusIcon.Visibility = 'Visible'
+        } else {
+            $statusIcon.Visibility = 'Collapsed'      # e.g. Changing / Closed
+            $trayStatusIcon.Visibility = 'Collapsed'
+        }
+
+        if ($trackChanged) { $script:LastArtKey = $artKey }
+
+        # Keyed on what's actually loaded, not on trackChanged: priming records the
+        # current track at launch, so the first popup after a restart is a status
+        # change with no track change - and would otherwise render an empty art box.
+        if ($artKey -ne $script:LoadedArtKey) {
+            $script:LoadedArtKey = $artKey
+            $withArt = [NowPlaying]::Read($true)   # the expensive call - art included
+            if ($withArt) {
+                $bitmap = Convert-ToBitmap $withArt.Art
+                $artBrush.ImageSource = $bitmap
+                $trayArt.ImageSource  = $bitmap
+            }
+        }
+
+        switch ($Mode) {
+            'Tray'    { Show-TrayPopup }
+            'Overlay' { Show-Overlay }
+            'Both'    { Show-Overlay; if ($trackChanged) { Show-TrayPopup } }
+        }
+    } catch {
+        # A session can vanish mid-poll (app closing); skip the tick. Anything else
+        # is a real fault, so record it rather than failing silently forever.
+        if ($env:NOWPLAYING_DEBUG) {
+            "$(Get-Date -Format o)  $($_.Exception.GetType().Name): $($_.Exception.Message)" |
+                Add-Content (Join-Path $here 'nowplaying-error.log')
+        }
+    }
+}) | Out-Null
+
+$pollTimer.Start()
+[System.Windows.Threading.Dispatcher]::Run()
+

@@ -1,0 +1,5 @@
+# Build output - regenerate with build.ps1
+NowPlayingReader.dll
+
+# Runtime diagnostics (only written when NOWPLAYING_DEBUG is set)
+nowplaying-error.log
