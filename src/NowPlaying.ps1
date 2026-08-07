@@ -165,7 +165,11 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr child, string cls, string name);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+[DllImport("user32.dll", SetLastError=true)] public static extern int GetWindowLong(IntPtr hwnd, int index);
+[DllImport("user32.dll", SetLastError=true)] public static extern int SetWindowLong(IntPtr hwnd, int index, int newLong);
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
 public struct RECT { public int Left, Top, Right, Bottom; }
+public struct POINT { public int X, Y; }
 '@
 
 # --- Windows --------------------------------------------------------------
@@ -176,7 +180,7 @@ $overlayXaml = @'
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         SizeToContent="WidthAndHeight" Opacity="0" Visibility="Hidden"
-        WindowStartupLocation="Manual" Focusable="False" IsHitTestVisible="False">
+        WindowStartupLocation="Manual" Focusable="False">
   <Border Background="#F01C1C1C" CornerRadius="9" Padding="9" BorderThickness="1" BorderBrush="#26FFFFFF">
     <Border.Effect>
       <DropShadowEffect BlurRadius="20" ShadowDepth="0" Opacity="0.55" Color="#000000"/>
@@ -216,7 +220,7 @@ $trayXaml = @'
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         SizeToContent="WidthAndHeight" Opacity="0"
-        WindowStartupLocation="Manual" Focusable="False" IsHitTestVisible="False">
+        WindowStartupLocation="Manual" Focusable="False">
   <Border Background="#F01C1C1C" CornerRadius="7" Padding="6" BorderThickness="1" BorderBrush="#26FFFFFF">
     <Border.Effect>
       <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.5" Color="#000000"/>
@@ -361,31 +365,46 @@ $SWP_NOSIZE     = 0x0001
 $SWP_NOMOVE     = 0x0002
 $SWP_NOACTIVATE = 0x0010
 
+# The cards are hit-testable so they can respond to hover and click, which makes
+# WS_EX_NOACTIVATE essential: without it, clicking one activates its window and
+# pulls focus out of whatever you were typing in.
+$GWL_EXSTYLE       = -20
+$WS_EX_NOACTIVATE  = 0x08000000
+
 function Set-AlwaysOnTop {
     param($Window)
     $handle = (New-Object System.Windows.Interop.WindowInteropHelper($Window)).Handle
     if ($handle -ne [IntPtr]::Zero) {
         [void][Native.Win]::SetWindowPos($handle, $HWND_TOPMOST, 0, 0, 0, 0,
             ($SWP_NOSIZE -bor $SWP_NOMOVE -bor $SWP_NOACTIVATE))
+        $style = [Native.Win]::GetWindowLong($handle, $GWL_EXSTYLE)
+        if (($style -band $WS_EX_NOACTIVATE) -eq 0) {
+            [void][Native.Win]::SetWindowLong($handle, $GWL_EXSTYLE, ($style -bor $WS_EX_NOACTIVATE))
+        }
     }
 }
 
 # Hide timers are restarted on every show, so rapid changes keep the card up.
 $hideTimer = New-Object System.Windows.Threading.DispatcherTimer
 $hideTimer.Interval = [TimeSpan]::FromMilliseconds($OverlayHoldMs)
-$hideTimer.Add_Tick({
+
+$trayHideTimer = New-Object System.Windows.Threading.DispatcherTimer
+$trayHideTimer.Interval = [TimeSpan]::FromMilliseconds($TrayHoldMs)
+
+function Hide-Overlay {
     $hideTimer.Stop()
     $fade = New-Fade $window.Opacity 0.0 260
     $fade.Add_Completed({ $window.Visibility = 'Hidden' })
     $window.BeginAnimation([System.Windows.Window]::OpacityProperty, $fade)
-}) | Out-Null
+}
 
-$trayHideTimer = New-Object System.Windows.Threading.DispatcherTimer
-$trayHideTimer.Interval = [TimeSpan]::FromMilliseconds($TrayHoldMs)
-$trayHideTimer.Add_Tick({
+function Hide-TrayPopup {
     $trayHideTimer.Stop()
     $trayWindow.BeginAnimation([System.Windows.Window]::OpacityProperty, (New-Fade $trayWindow.Opacity 0.0 300))
-}) | Out-Null
+}
+
+$hideTimer.Add_Tick({ Hide-Overlay }) | Out-Null
+$trayHideTimer.Add_Tick({ Hide-TrayPopup }) | Out-Null
 
 function Show-Overlay {
     $window.Visibility = 'Visible'
@@ -404,6 +423,73 @@ function Show-TrayPopup {
     if (-not $trayPinned) {
         $trayHideTimer.Stop()
         $trayHideTimer.Start()
+    }
+}
+
+# --- Hover to keep, click to dismiss ---------------------------------------
+# Hovering pauses the countdown so a card can be read at leisure; leaving starts
+# it fresh rather than resuming, so the card doesn't vanish the instant the
+# pointer moves off. Clicking retires it immediately.
+#
+# Hover is derived from the cursor position on each poll rather than from
+# MouseEnter/MouseLeave. Those events are not dependable on these windows -
+# topmost, non-activating and layered - and were observed firing MouseLeave
+# roughly a second after entry with the cursor completely stationary, which
+# restarted the countdown and defeated the whole feature.
+
+$script:OverlayHovered = $false
+$script:TrayHovered    = $false
+
+function Test-CursorOver {
+    param($Window)
+    $handle = (New-Object System.Windows.Interop.WindowInteropHelper($Window)).Handle
+    if ($handle -eq [IntPtr]::Zero) { return $false }
+    $rect = New-Object Native.Win+RECT
+    if (-not [Native.Win]::GetWindowRect($handle, [ref]$rect)) { return $false }
+    $point = New-Object Native.Win+POINT
+    if (-not [Native.Win]::GetCursorPos([ref]$point)) { return $false }
+    return ($point.X -ge $rect.Left -and $point.X -lt $rect.Right -and
+            $point.Y -ge $rect.Top  -and $point.Y -lt $rect.Bottom)
+}
+
+$VK_LBUTTON = 0x01
+
+function Update-HoverState {
+    # Drained every tick, so a click somewhere else can't be mistaken for one on
+    # the card the next time the cursor happens to be over it.
+    $clicked = ([Native.Win]::GetAsyncKeyState($VK_LBUTTON) -band 0x0001) -ne 0
+
+    if ($window.Visibility -eq 'Visible' -and $window.Opacity -gt 0) {
+        $over = Test-CursorOver $window
+        if ($over -and $clicked) {
+            $script:OverlayHovered = $false
+            Hide-Overlay
+        } elseif ($over) {
+            $hideTimer.Stop()
+            $script:OverlayHovered = $true
+        } elseif ($script:OverlayHovered) {
+            $script:OverlayHovered = $false
+            $hideTimer.Stop(); $hideTimer.Start()   # fresh countdown on leaving
+        }
+    } else {
+        $script:OverlayHovered = $false
+    }
+
+    # A pinned tray card has no countdown, so neither hover nor click retires it.
+    if (-not $script:trayPinned -and $trayWindow.Opacity -gt 0) {
+        $over = Test-CursorOver $trayWindow
+        if ($over -and $clicked) {
+            $script:TrayHovered = $false
+            Hide-TrayPopup
+        } elseif ($over) {
+            $trayHideTimer.Stop()
+            $script:TrayHovered = $true
+        } elseif ($script:TrayHovered) {
+            $script:TrayHovered = $false
+            $trayHideTimer.Stop(); $trayHideTimer.Start()
+        }
+    } else {
+        $script:TrayHovered = $false
     }
 }
 
@@ -449,6 +535,10 @@ $pollTimer.Add_Tick({
     foreach ($vk in $MediaKeys) {
         if (([Native.Win]::GetAsyncKeyState($vk) -band 0x0001) -ne 0) { $keyPressed = $true }
     }
+
+    # Must run every tick, before any early return - a card can be hovered long
+    # after the metadata last changed.
+    Update-HoverState
 
     try {
         $now = [NowPlaying]::Read()          # metadata only - no art on this path

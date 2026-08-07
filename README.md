@@ -78,6 +78,10 @@ Right-click the tray icon:
 | **Restart** | Relaunch the process |
 | **Exit** | Shut down and remove the icon |
 
+The cards themselves are interactive: **hover to keep one up** — the fade countdown pauses while the pointer is over it, and restarts fresh when you leave — and **click to dismiss** it immediately. Both are derived from the cursor position on each poll rather than from WPF's `MouseEnter`/`MouseLeave`/`MouseDown`, which proved unreliable on these windows (topmost, non-activating, layered): `MouseLeave` was observed firing about a second after entry with the pointer completely stationary. The windows carry `WS_EX_NOACTIVATE`, so clicking one never pulls focus from what you were typing in.
+
+A pinned tray card (`TrayAlwaysVisible`) ignores both — it has no countdown to pause and is meant to stay up.
+
 Windows 11 puts new tray icons in the hidden overflow by default. Click the `^` chevron and drag it onto the taskbar to keep it visible — there's no supported way for an app to promote itself.
 
 Running `NowPlaying.vbs` again also restarts it, so double-clicking it after editing the config is equivalent to the menu's Restart. It identifies the running instance from the PID in `nowplaying.pid` rather than by scanning command lines, so unrelated processes that merely mention the script name are never touched.
