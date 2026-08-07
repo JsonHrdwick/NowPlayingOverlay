@@ -47,6 +47,16 @@
     # How long the card stays up before fading, in milliseconds. [3000]
     OverlayHoldMs = 3000
 
+    # Show the album on a third line, under the artist. [$false]
+    #
+    # Overlay only - the tray card is sized to sit inside the taskbar and has no
+    # room for another line.
+    #
+    # Album name only, with no release year: Windows' media session has no field
+    # for one, so no media app can supply it. A year would need an external
+    # lookup such as MusicBrainz.
+    ShowAlbum = $false
+
 
     # ---- Tray popup ------------------------------------------------------
 

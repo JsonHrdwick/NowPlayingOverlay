@@ -97,6 +97,7 @@ That file is gitignored — the repo tracks `NowPlaying.config.example.psd1` ins
 | `OverlayOffsetY` | `24` | Inset from the anchored top/bottom edge |
 | `OverlayScale` | `1.5` | Size multiplier; `1.0` is the base layout |
 | `OverlayHoldMs` | `3000` | Time on screen before fading |
+| `ShowAlbum` | `$false` | Add the album on a third line (overlay only) |
 | `TrayGap` | `8` | Gap between popup and the first tray icon |
 | `TrayScale` | `1.0` | Size multiplier |
 | `TrayHoldMs` | `4000` | Time on screen before fading; ignored when pinned |
@@ -105,6 +106,8 @@ That file is gitignored — the repo tracks `NowPlaying.config.example.psd1` ins
 Set `TrayAlwaysVisible = $true` for a persistent readout: the card appears at startup, updates in place as tracks change, and never hides. It re-anchors every poll, so it holds position as tray icons come and go and stays above the taskbar.
 
 Offsets are insets from whichever edges the anchor implies, so the card stays put across resolution and monitor changes. Centered axes ignore their offset.
+
+`ShowAlbum` is overlay-only — the tray card is sized to sit inside the taskbar and has no room for another line. It shows the album name with no release year: SMTC exposes no such field, so no media app can supply one. Its complete set is `AlbumArtist`, `AlbumTitle`, `AlbumTrackCount`, `Artist`, `Genres`, `PlaybackType`, `Subtitle`, `Thumbnail`, `Title`, `TrackNumber`. A year would require an external lookup such as MusicBrainz.
 
 Settings can also be passed on the command line to try a value without editing the file — these win over the config file:
 

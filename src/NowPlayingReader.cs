@@ -19,9 +19,16 @@ public class NowPlaying
 {
     public string Title = "";
     public string Artist = "";
+    public string Album = "";
     public string Status = "";
     public string AppId = "";
     public byte[] Art = null;
+
+    // No release year here on purpose: SMTC does not carry one. The complete set
+    // it exposes is AlbumArtist, AlbumTitle, AlbumTrackCount, Artist, Genres,
+    // PlaybackType, Subtitle, Thumbnail, Title and TrackNumber. The player can
+    // only fill fields the API defines, so no media app can supply it either -
+    // a year would have to come from an external lookup.
 
     /// <summary>Metadata only. Cheap enough to call on every poll tick.</summary>
     public static NowPlaying Read()
@@ -70,6 +77,7 @@ public class NowPlaying
         NowPlaying result = new NowPlaying();
         result.Title  = props.Title ?? "";
         result.Artist = props.Artist ?? "";
+        result.Album  = props.AlbumTitle ?? "";
         result.Status = session.GetPlaybackInfo().PlaybackStatus.ToString();
         result.AppId  = session.SourceAppUserModelId ?? "";
 

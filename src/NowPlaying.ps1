@@ -29,6 +29,7 @@ param(
     [int]$OverlayOffsetY   = 24,
     [double]$OverlayScale  = 1.5,
     [int]$OverlayHoldMs    = 3000,
+    [bool]$ShowAlbum       = $false,
 
     [int]$TrayGap             = 8,
     [double]$TrayScale        = 1.0,
@@ -191,6 +192,9 @@ $overlayXaml = @'
                    TextTrimming="CharacterEllipsis"/>
         <TextBlock x:Name="TrackArtist" Foreground="#CCFFFFFF" FontSize="12.5" Margin="0,2,0,0"
                    TextTrimming="CharacterEllipsis"/>
+        <!-- Overlay only. The tray card has no room for a third line. -->
+        <TextBlock x:Name="TrackAlbum" Foreground="#99FFFFFF" FontSize="11.5" Margin="0,2,0,0"
+                   TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
         <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
           <!-- Vector glyph rather than an icon font: no dependency on Segoe MDL2
                being present, and it scales cleanly with the LayoutTransform. -->
@@ -241,6 +245,7 @@ $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader
 $artBrush   = $window.FindName('ArtBrush')
 $titleText  = $window.FindName('TrackTitle')
 $artistText = $window.FindName('TrackArtist')
+$albumText  = $window.FindName('TrackAlbum')
 $statusText = $window.FindName('TrackStatus')
 $statusIcon = $window.FindName('StatusIcon')
 
@@ -482,6 +487,14 @@ $pollTimer.Add_Tick({
 
         $titleText.Text  = $now.Title
         $artistText.Text = $now.Artist
+
+        # Album line, overlay only - the tray card has no room for a third line.
+        if ($script:ShowAlbum -and $now.Album) {
+            $albumText.Text = $now.Album
+            $albumText.Visibility = 'Visible'
+        } else {
+            $albumText.Visibility = 'Collapsed'
+        }
         # SMTC already reports "Playing"/"Paused"/"Stopped" capitalised.
         $statusText.Text = $now.Status
 
