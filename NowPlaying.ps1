@@ -472,13 +472,11 @@ $pollTimer.Add_Tick({
         $trayArtist.Text = $now.Artist
 
         # Menu width is driven by the longest item, so both lines are capped.
+        # The hover tooltip deliberately stays as the app name - the track is
+        # already on these two menu lines, so repeating it there adds nothing.
         $menuTitle.Text     = Limit-Text $now.Title 40
         $menuArtist.Text    = Limit-Text $now.Artist 40
         $menuArtist.Visible = [bool]$now.Artist
-
-        $label = if ($now.Artist) { "$($now.Title) - $($now.Artist)" } else { $now.Title }
-        # NotifyIcon.Text throws above 63 characters, so the tooltip gets trimmed.
-        $notify.Text = Limit-Text $label 63
 
         $geometry = $Glyphs[$now.Status]
         if ($geometry) {
@@ -589,7 +587,7 @@ function Apply-Config {
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = New-AppIcon
-$notify.Text = 'Now Playing'
+$notify.Text = 'NowPlayingOverlay'
 $notify.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -624,7 +622,7 @@ $notify.Add_MouseClick({
 $menuReload.Add_Click({
     Read-Config
     Apply-Config
-    $notify.ShowBalloonTip(2000, 'Now Playing', 'Configuration reloaded.',
+    $notify.ShowBalloonTip(2000, 'NowPlayingOverlay', 'Configuration reloaded.',
         [System.Windows.Forms.ToolTipIcon]::Info)
 })
 
@@ -647,4 +645,5 @@ $pollTimer.Start()
 $notify.Visible = $false
 $notify.Dispose()
 Remove-Item $pidFile -ErrorAction SilentlyContinue
+
 
