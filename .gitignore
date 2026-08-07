@@ -1,12 +1,10 @@
-# Build output - regenerate with build.ps1
-NowPlayingReader.dll
+# Build output - rebuilt automatically on first run, or by src/build.ps1
+src/NowPlayingReader.dll
 
-# Runtime diagnostics (only written when NOWPLAYING_DEBUG is set)
-nowplaying-error.log
+# Runtime scratch, kept out of the root so only user-facing files live there
+src/nowplaying.pid
+src/nowplaying-error.log
 
-# PID of the running instance, used by NowPlaying.vbs to restart it
-nowplaying.pid
-
-# Personal settings. Tracked as NowPlaying.config.example.psd1 instead, which the
-# script copies here on first run - so local tweaks never show up as repo changes.
+# Personal settings. Tracked as src/NowPlaying.config.example.psd1 instead, which
+# the script copies here on first run - so local tweaks never show up as repo changes.
 NowPlaying.config.psd1

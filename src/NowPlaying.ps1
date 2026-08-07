@@ -53,7 +53,11 @@ Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# $here is src/ - implementation, build output and runtime scratch all live here.
+# $root is the folder above, holding only what a user touches: the launcher,
+# their config, and the docs.
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $here
 
 # The launcher stops the running instance by reading this file. Matching on the
 # command line instead would be far too broad - it terminates any process that
@@ -71,7 +75,9 @@ function Write-Note {
     }
 }
 
-if (-not $ConfigPath) { $ConfigPath = Join-Path $here 'NowPlaying.config.psd1' }
+# The config lives in the root beside the launcher, not down here in src/ - it's
+# the one file a user is expected to edit.
+if (-not $ConfigPath) { $ConfigPath = Join-Path $root 'NowPlaying.config.psd1' }
 
 # The real config is gitignored so personal settings never surface as repository
 # changes. Seed it from the template on first run, so a fresh clone is editable
@@ -132,7 +138,18 @@ function Read-Config {
 Read-Config
 
 $readerDll = Join-Path $here 'NowPlayingReader.dll'
-if (-not (Test-Path $readerDll)) { throw "NowPlayingReader.dll missing - run build.ps1 in $here first." }
+if (-not (Test-Path $readerDll)) {
+    # Build on demand so a fresh clone runs straight from the launcher, with no
+    # separate setup step and no reason for build.ps1 to sit in the root.
+    $builder = Join-Path $here 'build.ps1'
+    if (Test-Path $builder) {
+        Write-Note 'reader: NowPlayingReader.dll missing - building it'
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $builder 2>&1 | Out-Null
+    }
+}
+if (-not (Test-Path $readerDll)) {
+    throw "NowPlayingReader.dll is missing and could not be built. Run src\build.ps1 directly to see the error."
+}
 Add-Type -Path $readerDll
 
 # GetAsyncKeyState lets us notice a media keypress even when it doesn't change
@@ -629,7 +646,7 @@ $menuReload.Add_Click({
 $menuRestart.Add_Click({
     # The launcher clears any running instance before starting a new one, so it
     # doubles as the restart path - including tearing down this process.
-    Start-Process 'wscript.exe' -ArgumentList "`"$(Join-Path $here 'NowPlaying.vbs')`""
+    Start-Process 'wscript.exe' -ArgumentList "`"$(Join-Path $root 'NowPlaying.vbs')`""
 })
 
 $menuExit.Add_Click({

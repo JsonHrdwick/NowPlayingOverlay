@@ -35,9 +35,10 @@ Triggers are media keypresses (play/pause, next, previous), playback state chang
 ```powershell
 git clone https://github.com/JsonHrdwick/NowPlayingOverlay.git
 cd NowPlayingOverlay
-.\build.ps1          # compiles NowPlayingReader.dll
-.\NowPlaying.vbs     # starts it, hidden
+.\NowPlaying.vbs     # that's it
 ```
+
+First run compiles `NowPlayingReader.dll` and creates `NowPlaying.config.psd1` from the template, so there's no separate setup step.
 
 To run at login, drop a shortcut to `NowPlaying.vbs` in your startup folder:
 
@@ -53,10 +54,10 @@ $sc.Save()
 
 Launch via the `.vbs` rather than the `.ps1` directly. It starts PowerShell with a hidden window so nothing flashes on screen at login, and it passes `-ExecutionPolicy Bypass` — which matters because Windows defaults to `Restricted`, where no scripts run at all.
 
-That default also blocks `.\build.ps1`. Either run it with an explicit bypass:
+That default also blocks running anything in `src/` by hand. If you want to, either pass an explicit bypass:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\src\build.ps1
 ```
 
 or allow local scripts for your user once (no admin needed):
@@ -115,13 +116,21 @@ The tray popup deliberately has no anchor setting: it locates the notification a
 
 ## Layout
 
-| File | Purpose |
-|---|---|
-| `NowPlaying.ps1` | Poll loop, both windows, positioning, fades, tray icon |
-| `NowPlayingReader.cs` | SMTC reader — title, artist, status, album art |
-| `build.ps1` | Compiles the reader into `NowPlayingReader.dll` |
-| `NowPlaying.vbs` | Hidden launcher; also the restart path |
-| `NowPlaying.config.example.psd1` | Settings template; copied to `NowPlaying.config.psd1` on first run |
+The root holds only what you interact with; everything else lives in `src/`.
+
+```
+NowPlaying.vbs                     start / restart - the only thing to run
+NowPlaying.config.psd1             your settings (created on first run)
+README.md  LICENSE
+src/
+  NowPlaying.ps1                   poll loop, both windows, tray icon
+  NowPlayingReader.cs              SMTC reader - title, artist, status, art
+  build.ps1                        compiles the reader
+  NowPlaying.config.example.psd1   settings template
+docs/                              screenshots
+```
+
+Build output (`NowPlayingReader.dll`) and runtime scratch (`nowplaying.pid`, `nowplaying-error.log`) are written into `src/` and gitignored, so they never clutter the root either.
 
 ## Notes from building it
 
