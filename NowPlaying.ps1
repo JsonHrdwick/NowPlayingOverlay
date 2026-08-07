@@ -525,20 +525,40 @@ $pollTimer.Add_Tick({
 # --- Tray icon ------------------------------------------------------------
 
 function New-AppIcon {
-    # Drawn rather than shipped as an .ico so the repo carries no binary asset
-    # and the icon can't go missing.
+    # A beamed note on a gradient badge, drawn rather than shipped as an .ico so
+    # the repo carries no binary asset and the icon can't go missing.
+    #
+    # The badge matters: a bare white glyph is invisible against a light taskbar,
+    # because Windows does not invert tray icons for the active theme.
     $bitmap = New-Object System.Drawing.Bitmap 32, 32
     $gfx = [System.Drawing.Graphics]::FromImage($bitmap)
     $gfx.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $gfx.Clear([System.Drawing.Color]::Transparent)
-    $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(240, 240, 240))
-    $points = @(
-        (New-Object System.Drawing.PointF 9,  5),
-        (New-Object System.Drawing.PointF 26, 16),
-        (New-Object System.Drawing.PointF 9,  27)
-    )
-    $gfx.FillPolygon($brush, $points)
-    $brush.Dispose(); $gfx.Dispose()
+
+    # Rounded-square badge with a blue -> purple diagonal gradient.
+    $bounds = New-Object System.Drawing.Rectangle 1, 1, 30, 30
+    $radius = 8
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $path.AddArc($bounds.X, $bounds.Y, $radius, $radius, 180, 90)
+    $path.AddArc($bounds.Right - $radius, $bounds.Y, $radius, $radius, 270, 90)
+    $path.AddArc($bounds.Right - $radius, $bounds.Bottom - $radius, $radius, $radius, 0, 90)
+    $path.AddArc($bounds.X, $bounds.Bottom - $radius, $radius, $radius, 90, 90)
+    $path.CloseFigure()
+    $gradient = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+        $bounds,
+        [System.Drawing.Color]::FromArgb(255, 79, 123, 247),
+        [System.Drawing.Color]::FromArgb(255, 150, 79, 247),
+        45)
+    $gfx.FillPath($gradient, $path)
+
+    # Note: head, stem, beam, and the short second stem.
+    $white = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::White)
+    $gfx.FillEllipse($white, 8, 18, 9, 7)
+    $gfx.FillRectangle($white, 15, 8, 2.5, 12)
+    $gfx.FillRectangle($white, 15, 8, 8, 2.5)
+    $gfx.FillRectangle($white, 21, 8, 2.5, 5)
+
+    $white.Dispose(); $gradient.Dispose(); $path.Dispose(); $gfx.Dispose()
     $handle = $bitmap.GetHicon()
     $icon = [System.Drawing.Icon]::FromHandle($handle)
     $bitmap.Dispose()
