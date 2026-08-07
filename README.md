@@ -51,7 +51,35 @@ $sc.WorkingDirectory = $PWD
 $sc.Save()
 ```
 
-Launch via the `.vbs` rather than the `.ps1` directly — it starts PowerShell with a hidden window, so nothing flashes on screen at login.
+Launch via the `.vbs` rather than the `.ps1` directly. It starts PowerShell with a hidden window so nothing flashes on screen at login, and it passes `-ExecutionPolicy Bypass` — which matters because Windows defaults to `Restricted`, where no scripts run at all.
+
+That default also blocks `.\build.ps1`. Either run it with an explicit bypass:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+or allow local scripts for your user once (no admin needed):
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+## Controlling it
+
+Right-click the tray icon:
+
+| Item | |
+|---|---|
+| *Current track* | Shows what's playing (label only) |
+| **Show now** | Display the card immediately |
+| **Reload config** | Re-read `NowPlaying.config.psd1` and apply it live — no restart |
+| **Restart** | Relaunch the process |
+| **Exit** | Shut down and remove the icon |
+
+Windows 11 puts new tray icons in the hidden overflow by default. Click the `^` chevron and drag it onto the taskbar to keep it visible — there's no supported way for an app to promote itself.
+
+Running `NowPlaying.vbs` again also restarts it, so double-clicking it after editing the config is equivalent to the menu's Restart. It identifies the running instance from the PID in `nowplaying.pid` rather than by scanning command lines, so unrelated processes that merely mention the script name are never touched.
 
 ## Configuration
 
@@ -87,10 +115,10 @@ The tray popup deliberately has no anchor setting: it locates the notification a
 
 | File | Purpose |
 |---|---|
-| `NowPlaying.ps1` | Poll loop, both windows, positioning, fades |
+| `NowPlaying.ps1` | Poll loop, both windows, positioning, fades, tray icon |
 | `NowPlayingReader.cs` | SMTC reader — title, artist, status, album art |
 | `build.ps1` | Compiles the reader into `NowPlayingReader.dll` |
-| `NowPlaying.vbs` | Hidden launcher |
+| `NowPlaying.vbs` | Hidden launcher; also the restart path |
 | `NowPlaying.config.psd1` | Settings |
 
 ## Notes from building it

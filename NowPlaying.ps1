@@ -48,8 +48,19 @@ if (-not $mutex.WaitOne(0)) { return }
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
+# WinForms supplies NotifyIcon; WPF has no tray-icon primitive of its own. Its
+# message pump is driven by the WPF dispatcher, so the two coexist fine.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# The launcher stops the running instance by reading this file. Matching on the
+# command line instead would be far too broad - it terminates any process that
+# merely mentions the script name, including editors and shells that happen to
+# have it in an argument.
+$pidFile = Join-Path $here 'nowplaying.pid'
+Set-Content -Path $pidFile -Value $PID -Encoding ASCII
 
 # --- Configuration --------------------------------------------------------
 
@@ -62,46 +73,50 @@ function Write-Note {
 
 if (-not $ConfigPath) { $ConfigPath = Join-Path $here 'NowPlaying.config.psd1' }
 
-if (Test-Path $ConfigPath) {
+# Captured once: a value given on the command line must keep winning over the file
+# across every later reload, so this can't be re-read from $PSBoundParameters after
+# the parameters have been reassigned.
+$script:CliOverrides = @($PSBoundParameters.Keys)
+$script:KnownSettings = (Get-Command $PSCommandPath).Parameters.Keys
+
+function Read-Config {
+    if (-not (Test-Path $script:ConfigPath)) { return }
     try {
         # Import-PowerShellDataFile parses the file as data only - nothing in it
         # is executed, so a stray edit can't turn the config into a script.
-        $config = Import-PowerShellDataFile -Path $ConfigPath
-
-        # Every parameter this script accepts, so unknown keys can be reported
-        # rather than silently ignored.
-        $known = (Get-Command $PSCommandPath).Parameters.Keys
+        $config = Import-PowerShellDataFile -Path $script:ConfigPath
 
         foreach ($name in $config.Keys) {
-            if ($name -notin $known) {
+            if ($name -notin $script:KnownSettings) {
                 Write-Note "config: ignoring unknown setting '$name'"
                 continue
             }
-            # A value passed on the command line wins over the file.
-            if ($PSBoundParameters.ContainsKey($name)) { continue }
+            if ($name -in $script:CliOverrides) { continue }
             Set-Variable -Name $name -Value $config[$name] -Scope Script
         }
     } catch {
-        Write-Note "config: failed to read $ConfigPath - using defaults. $($_.Exception.Message)"
+        Write-Note "config: failed to read $script:ConfigPath - keeping current values. $($_.Exception.Message)"
     }
+
+    # Set-Variable bypasses the [ValidateSet] attributes on the parameters, so the
+    # enum-ish settings are re-checked here and fall back rather than failing at use time.
+    $validAnchors = @('TopLeft', 'TopCenter', 'TopRight',
+                      'BottomLeft', 'BottomCenter', 'BottomRight', 'Center')
+    if ($script:OverlayAnchor -notin $validAnchors) {
+        Write-Note "config: OverlayAnchor '$script:OverlayAnchor' is not valid - using TopLeft"
+        $script:OverlayAnchor = 'TopLeft'
+    }
+    if ($script:Mode -notin @('Tray', 'Overlay', 'Both')) {
+        Write-Note "config: Mode '$script:Mode' is not valid - using Tray"
+        $script:Mode = 'Tray'
+    }
+
+    # Pinned: the tray card stays on screen permanently instead of fading. Meaningless
+    # in Overlay mode, where the tray card is never used at all.
+    $script:trayPinned = ($script:TrayAlwaysVisible -and $script:Mode -ne 'Overlay')
 }
 
-# Set-Variable bypasses the [ValidateSet] attributes above, so the two enum-ish
-# settings are re-checked here and fall back rather than failing at use time.
-$validAnchors = @('TopLeft', 'TopCenter', 'TopRight',
-                  'BottomLeft', 'BottomCenter', 'BottomRight', 'Center')
-if ($OverlayAnchor -notin $validAnchors) {
-    Write-Note "config: OverlayAnchor '$OverlayAnchor' is not valid - using TopLeft"
-    $OverlayAnchor = 'TopLeft'
-}
-if ($Mode -notin @('Tray', 'Overlay', 'Both')) {
-    Write-Note "config: Mode '$Mode' is not valid - using Tray"
-    $Mode = 'Tray'
-}
-
-# Pinned: the tray card stays on screen permanently instead of fading. Meaningless
-# in Overlay mode, where the tray card is never used at all.
-$trayPinned = ($TrayAlwaysVisible -and $Mode -ne 'Overlay')
+Read-Config
 
 $readerDll = Join-Path $here 'NowPlayingReader.dll'
 if (-not (Test-Path $readerDll)) { throw "NowPlayingReader.dll missing - run build.ps1 in $here first." }
@@ -436,6 +451,11 @@ $pollTimer.Add_Tick({
         $trayTitle.Text  = $now.Title
         $trayArtist.Text = $now.Artist
 
+        $label = if ($now.Artist) { "$($now.Title) - $($now.Artist)" } else { $now.Title }
+        $menuTrack.Text = $label
+        # NotifyIcon.Text throws above 63 characters, so the tooltip gets trimmed.
+        $notify.Text = if ($label.Length -gt 63) { $label.Substring(0, 60) + '...' } else { $label }
+
         $geometry = $Glyphs[$now.Status]
         if ($geometry) {
             $parsed = [System.Windows.Media.Geometry]::Parse($geometry)
@@ -478,6 +498,95 @@ $pollTimer.Add_Tick({
     }
 }) | Out-Null
 
+# --- Tray icon ------------------------------------------------------------
+
+function New-AppIcon {
+    # Drawn rather than shipped as an .ico so the repo carries no binary asset
+    # and the icon can't go missing.
+    $bitmap = New-Object System.Drawing.Bitmap 32, 32
+    $gfx = [System.Drawing.Graphics]::FromImage($bitmap)
+    $gfx.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $gfx.Clear([System.Drawing.Color]::Transparent)
+    $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(240, 240, 240))
+    $points = @(
+        (New-Object System.Drawing.PointF 9,  5),
+        (New-Object System.Drawing.PointF 26, 16),
+        (New-Object System.Drawing.PointF 9,  27)
+    )
+    $gfx.FillPolygon($brush, $points)
+    $brush.Dispose(); $gfx.Dispose()
+    $handle = $bitmap.GetHicon()
+    $icon = [System.Drawing.Icon]::FromHandle($handle)
+    $bitmap.Dispose()
+    return $icon
+}
+
+function Apply-Config {
+    # Push freshly-read settings into the live objects. Anything consumed at show
+    # time (anchors, offsets, gaps) needs nothing here - it's read on next use.
+    $pollTimer.Interval      = [TimeSpan]::FromMilliseconds($script:PollMs)
+    $hideTimer.Interval      = [TimeSpan]::FromMilliseconds($script:OverlayHoldMs)
+    $trayHideTimer.Interval  = [TimeSpan]::FromMilliseconds($script:TrayHoldMs)
+
+    $window.Content.LayoutTransform =
+        New-Object System.Windows.Media.ScaleTransform($script:OverlayScale, $script:OverlayScale)
+    $trayWindow.Content.LayoutTransform =
+        New-Object System.Windows.Media.ScaleTransform($script:TrayScale, $script:TrayScale)
+
+    # Un-pinning has to actively retire a card that is currently held open,
+    # since nothing else would ever take it down.
+    if (-not $script:trayPinned -and $trayWindow.Opacity -gt 0) {
+        $trayHideTimer.Stop()
+        $trayHideTimer.Start()
+    }
+    # Force a redraw on the next tick regardless of whether the track changed.
+    $script:LastKey = $null
+}
+
+$notify = New-Object System.Windows.Forms.NotifyIcon
+$notify.Icon = New-AppIcon
+$notify.Text = 'Now Playing'
+$notify.Visible = $true
+
+$menu           = New-Object System.Windows.Forms.ContextMenuStrip
+$menuTrack      = $menu.Items.Add('Nothing playing')
+$menuTrack.Enabled = $false
+[void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$menuShow       = $menu.Items.Add('Show now')
+$menuReload     = $menu.Items.Add('Reload config')
+$menuRestart    = $menu.Items.Add('Restart')
+[void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$menuExit       = $menu.Items.Add('Exit')
+$notify.ContextMenuStrip = $menu
+
+$menuShow.Add_Click({
+    if ($script:Mode -eq 'Overlay') { Show-Overlay } else { Show-TrayPopup }
+})
+
+$menuReload.Add_Click({
+    Read-Config
+    Apply-Config
+    $notify.ShowBalloonTip(2000, 'Now Playing', 'Configuration reloaded.',
+        [System.Windows.Forms.ToolTipIcon]::Info)
+})
+
+$menuRestart.Add_Click({
+    # The launcher clears any running instance before starting a new one, so it
+    # doubles as the restart path - including tearing down this process.
+    Start-Process 'wscript.exe' -ArgumentList "`"$(Join-Path $here 'NowPlaying.vbs')`""
+})
+
+$menuExit.Add_Click({
+    $notify.Visible = $false
+    $notify.Dispose()
+    [System.Windows.Threading.Dispatcher]::CurrentDispatcher.InvokeShutdown()
+})
+
 $pollTimer.Start()
 [System.Windows.Threading.Dispatcher]::Run()
+
+# Reached only after Exit; without this the icon lingers until hovered.
+$notify.Visible = $false
+$notify.Dispose()
+Remove-Item $pidFile -ErrorAction SilentlyContinue
 

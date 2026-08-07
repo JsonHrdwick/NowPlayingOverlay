@@ -10,7 +10,7 @@
     #   Tray    - only the compact popup beside the taskbar notification area
     #   Overlay - only the large card, positioned by OverlayAnchor below
     #   Both    - Overlay for every trigger, Tray additionally on track change
-    Mode = 'Tray'
+    Mode = 'Overlay'
 
     # How often to sample Windows' media session, in milliseconds. [350]
     # Lower feels snappier; higher is marginally cheaper. Below ~150 is pointless.
@@ -27,7 +27,7 @@
     # The offsets below are insets measured from whichever edges the anchor
     # implies, so the card stays put across resolution and monitor changes.
     # Centered axes ignore their offset.
-    OverlayAnchor = 'TopLeft'
+    OverlayAnchor = 'BottomRight'
 
     # Inset from the anchored left/right edge, in pixels. [24]
     OverlayOffsetX = 24
@@ -65,5 +65,5 @@
     # as tray icons come and go, and stays above the taskbar.
     #
     # Has no effect when Mode is 'Overlay', which never uses the tray card.
-    TrayAlwaysVisible = $true
+    TrayAlwaysVisible = $false
 }

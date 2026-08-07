@@ -3,3 +3,6 @@ NowPlayingReader.dll
 
 # Runtime diagnostics (only written when NOWPLAYING_DEBUG is set)
 nowplaying-error.log
+
+# PID of the running instance, used by NowPlaying.vbs to restart it
+nowplaying.pid
